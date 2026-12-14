@@ -4,9 +4,9 @@ go 1.27.5
 
 require (
 	github.com/smartcard-go/clikit v0.0.0-20261214154211-0b149572171c
-	github.com/smartcard-go/cms v0.0.3-0.20261214163627-990ab8458ba3
-	github.com/smartcard-go/pcsc v0.0.3-0.20261210092439-16830a802d00
-	github.com/smartcard-go/piv v0.0.7-0.20261211100038-25f103e52876
+	github.com/smartcard-go/cms a2cfaedc1fb6
+	github.com/smartcard-go/pcsc f2a386742fac
+	github.com/smartcard-go/piv 0f6d222eab3c
 	github.com/smartcard-go/pkcs11 v0.0.0-20261214154228-988564d8ba69
 	github.com/spf13/cobra v1.10.2
 )
