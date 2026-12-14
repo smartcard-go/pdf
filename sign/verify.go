@@ -11,14 +11,19 @@ import (
 	"time"
 
 	"github.com/smartcard-go/cms"
+	"github.com/smartcard-go/cms/tsa"
 	"github.com/smartcard-go/pdf/syntax"
 )
 
 // VerifyOptions controls X.509 trust verification during VerifySignatures.
 type VerifyOptions struct {
-	// Roots is the optional X.509 trust anchor pool. If nil, cryptographic
-	// signature integrity over the PDF ByteRange is verified without chain trust.
+	// Roots is the optional X.509 trust anchor pool for document signers. If nil,
+	// cryptographic integrity over the PDF ByteRange is verified without chain trust.
 	Roots *x509.CertPool
+	// TSARoots is the optional X.509 trust anchor pool for RFC 3161 TSA signers
+	// (embedded signature timestamps and DocTimeStamp signatures). When nil and
+	// Roots is set, TSA certificates are not chain-verified unless TSARoots is provided.
+	TSARoots *x509.CertPool
 	// Intermediates holds optional extra intermediate CA certificates.
 	Intermediates *x509.CertPool
 	// ExtraCerts supplies certificates if a CMS SignedData omitted its signer cert.
@@ -27,7 +32,8 @@ type VerifyOptions struct {
 	CurrentTime time.Time
 }
 
-// SignatureResult describes one verified (or failed) digital signature in a PDF.
+// SignatureResult describes one verified (or failed) digital signature or
+// document timestamp in a PDF.
 type SignatureResult struct {
 	FieldName           string
 	Filter              string
@@ -39,13 +45,26 @@ type SignatureResult struct {
 	Date                string
 	ByteRange           [4]int64
 	CoversWholeDocument bool
+	IsDocTimestamp      bool
 	Valid               bool
 	ChainVerified       bool
 	Signers             []*x509.Certificate
-	Err                 error
+
+	// RFC 3161 timestamp information (from embedded id-aa-signatureTimeStampToken
+	// or a /Type /DocTimeStamp /SubFilter /ETSI.RFC3161 signature).
+	Timestamp      time.Time
+	TimestampValid bool
+	TSACert        *x509.Certificate
+	TimestampErr   error
+
+	// DSS summarizes PAdES-LT / LTV validation material from /Root /DSS.
+	DSS DSSInfo
+
+	Err error
 }
 
-// VerifySignatures finds and verifies every digital signature field in store.
+// VerifySignatures finds and verifies every digital signature and document
+// timestamp field in store.
 func VerifySignatures(store *syntax.Store, opts VerifyOptions) ([]SignatureResult, error) {
 	if store == nil || len(store.Raw) == 0 {
 		return nil, errors.New("pdf/sign: store has no raw PDF bytes to verify")
@@ -108,17 +127,24 @@ func collectSigFields(store *syntax.Store, fields *syntax.Array, prefix string, 
 			})
 			continue
 		}
-		*out = append(*out, verifyOneSignature(store.Raw, name, sigDict, opts))
+		*out = append(*out, verifyOneSignature(store, name, sigDict, opts))
 	}
 }
 
-func verifyOneSignature(raw []byte, fieldName string, sigDict *syntax.Dict, opts VerifyOptions) SignatureResult {
+func verifyOneSignature(store *syntax.Store, fieldName string, sigDict *syntax.Dict, opts VerifyOptions) SignatureResult {
+	raw := store.Raw
 	res := SignatureResult{FieldName: fieldName}
 	if f, ok := sigDict.GetAs[syntax.Name]("Filter"); ok {
 		res.Filter = string(f)
 	}
 	if sf, ok := sigDict.GetAs[syntax.Name]("SubFilter"); ok {
 		res.SubFilter = string(sf)
+	}
+	if typ, ok := sigDict.GetAs[syntax.Name]("Type"); ok && typ == "DocTimeStamp" {
+		res.IsDocTimestamp = true
+	}
+	if res.SubFilter == "ETSI.RFC3161" {
+		res.IsDocTimestamp = true
 	}
 	if s, ok := sigDict.GetAs[syntax.String]("Name"); ok {
 		res.Name = s.Text()
@@ -177,9 +203,40 @@ func verifyOneSignature(raw []byte, fieldName string, sigDict *syntax.Dict, opts
 		return res
 	}
 
+	res.DSS = InspectDSS(store, cmsDER)
+
 	signedBytes := make([]byte, b+d)
 	copy(signedBytes[:b], raw[a:a+b])
 	copy(signedBytes[b:], raw[c:c+d])
+
+	// Handle ISO 32000-2 §12.8.3.3 Document Timestamp (/SubFilter /ETSI.RFC3161).
+	if res.IsDocTimestamp {
+		tok, err := tsa.VerifyToken(cmsDER, signedBytes, tsa.VerifyOptions{
+			Roots:         opts.TSARoots,
+			Intermediates: opts.Intermediates,
+			Certificates:  opts.ExtraCerts,
+			CurrentTime:   opts.CurrentTime,
+		})
+		if err != nil {
+			res.TimestampErr = err
+			res.Err = fmt.Errorf("pdf/sign: verify document timestamp: %w", err)
+			return res
+		}
+		res.Timestamp = tok.Info.GenTime
+		res.TimestampValid = true
+		res.TSACert = tok.SignerCert
+		if tok.SignerCert != nil {
+			res.Signers = []*x509.Certificate{tok.SignerCert}
+			if res.Name == "" {
+				res.Name = tok.SignerCert.Subject.CommonName
+			}
+		}
+		res.Valid = true
+		if opts.TSARoots != nil {
+			res.ChainVerified = true
+		}
+		return res
+	}
 
 	sd, err := cms.Parse(cmsDER)
 	if err != nil {
@@ -203,6 +260,24 @@ func verifyOneSignature(raw []byte, fieldName string, sigDict *syntax.Dict, opts
 		}
 	}
 
+	// Inspect and verify embedded RFC 3161 signature timestamp token (PAdES B-T).
+	if len(sd.Signers) > 0 {
+		if tsAttr, hasTS := sd.Signers[0].UnsignedAttribute(cms.OIDSignatureTimeStampToken); hasTS && len(tsAttr.Values) > 0 {
+			tok, err := tsa.VerifyToken(tsAttr.Values[0].FullBytes, sd.Signers[0].Signature, tsa.VerifyOptions{
+				Roots:         opts.TSARoots,
+				Intermediates: opts.Intermediates,
+				CurrentTime:   opts.CurrentTime,
+			})
+			if err != nil {
+				res.TimestampErr = err
+			} else {
+				res.Timestamp = tok.Info.GenTime
+				res.TimestampValid = true
+				res.TSACert = tok.SignerCert
+			}
+		}
+	}
+
 	res.Signers = signers
 	res.Valid = true
 
@@ -212,13 +287,16 @@ func verifyOneSignature(raw []byte, fieldName string, sigDict *syntax.Dict, opts
 			intermediates.AddCert(c)
 		}
 		if opts.Intermediates != nil {
-			// Caller-supplied intermediates already in opts.Intermediates; verify with combined pool if possible.
 			intermediates = opts.Intermediates
+		}
+		verifyAt := opts.CurrentTime
+		if verifyAt.IsZero() && res.TimestampValid && !res.Timestamp.IsZero() {
+			verifyAt = res.Timestamp
 		}
 		vopts := x509.VerifyOptions{
 			Roots:         opts.Roots,
 			Intermediates: intermediates,
-			CurrentTime:   opts.CurrentTime,
+			CurrentTime:   verifyAt,
 			KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 		}
 		if _, err := signers[0].Verify(vopts); err != nil {

@@ -306,14 +306,16 @@ func (p *Page) AppendContent(ops []byte) error {
 	return nil
 }
 
-// DrawText draws text on p at (x, y) in standard Type1 Helvetica at fontSize points.
+// DrawText draws text on p at (x, y) in standard Type1 Helvetica (WinAnsiEncoding)
+// at fontSize points. Supports ASCII and Western European / Nordic characters
+// (e.g. åäöÅÄÖéü€—–).
 func (p *Page) DrawText(fontSize, x, y float64, text string) error {
 	if err := p.ensureStandardFont("F1", "Helvetica"); err != nil {
 		return err
 	}
 	var ops bytes.Buffer
 	fmt.Fprintf(&ops, "BT\n/F1 %.2f Tf\n1 0 0 1 %.2f %.2f Tm\n", fontSize, x, y)
-	syntax.NewLiteralString([]byte(text)).Encode(&ops)
+	syntax.NewLiteralString(encodeWinAnsi(text)).Encode(&ops)
 	ops.WriteString(" Tj\nET\n")
 	return p.AppendContent(ops.Bytes())
 }
@@ -581,7 +583,7 @@ func extractTextFromContent(data []byte) string {
 		case "Tj", "'", "\"":
 			if len(operands) > 0 {
 				if s, ok := operands[len(operands)-1].(syntax.String); ok {
-					out.WriteString(s.Text())
+					out.WriteString(decodeWinAnsi(s.Bytes))
 				}
 			}
 			if word == "'" || word == "\"" {
@@ -594,7 +596,7 @@ func extractTextFromContent(data []byte) string {
 					for _, item := range arr.Items {
 						switch v := item.(type) {
 						case syntax.String:
-							out.WriteString(v.Text())
+							out.WriteString(decodeWinAnsi(v.Bytes))
 						case syntax.Real:
 							if float64(v) < -200 {
 								out.WriteByte(' ')
@@ -610,7 +612,7 @@ func extractTextFromContent(data []byte) string {
 			}
 			operands = operands[:0]
 		case "BT", "Tf", "Td", "TD", "Tm", "TL", "Tc", "Tw", "Tz", "Tr", "Ts",
-			"q", "Q", "cm", "re", "f", "S", "B", "W", "n", "rg", "RG", "g", "G", "Do":
+			"q", "Q", "cm", "re", "f", "S", "B", "W", "n", "rg", "RG", "g", "G", "Do", "gs":
 			operands = operands[:0]
 		default:
 			// Numeric operand (ignored unless inside TJ).
@@ -618,6 +620,61 @@ func extractTextFromContent(data []byte) string {
 		}
 	}
 	return strings.TrimSpace(out.String())
+}
+
+// WinAnsiEncoding (Windows-1252) 0x80..0x9F Unicode mapping per ISO 32000-2 Annex D.
+var winAnsi80to9F = [32]rune{
+	0x20AC, 0x0000, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+	0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x0000, 0x017D, 0x0000,
+	0x0000, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+	0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x0000, 0x017E, 0x0178,
+}
+
+func encodeWinAnsi(s string) []byte {
+	out := make([]byte, 0, len(s))
+	for _, r := range s {
+		switch {
+		case r <= 0x7F:
+			out = append(out, byte(r))
+		case r >= 0xA0 && r <= 0xFF:
+			out = append(out, byte(r))
+		default:
+			matched := false
+			for i, wr := range winAnsi80to9F {
+				if wr != 0 && wr == r {
+					out = append(out, byte(0x80+i))
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				out = append(out, '?')
+			}
+		}
+	}
+	return out
+}
+
+func decodeWinAnsi(b []byte) string {
+	// If the string starts with a UTF-16BE or UTF-8 BOM, delegate to syntax.String.Text().
+	if (len(b) >= 2 && b[0] == 0xFE && b[1] == 0xFF) || (len(b) >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF) {
+		return syntax.NewLiteralString(b).Text()
+	}
+	var sb strings.Builder
+	sb.Grow(len(b))
+	for _, c := range b {
+		switch {
+		case c < 0x80 || c >= 0xA0:
+			sb.WriteRune(rune(c))
+		default:
+			if r := winAnsi80to9F[c-0x80]; r != 0 {
+				sb.WriteRune(r)
+			} else {
+				sb.WriteRune(rune(c))
+			}
+		}
+	}
+	return sb.String()
 }
 
 func isContentDelimOrWS(c byte) bool {

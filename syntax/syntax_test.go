@@ -2,6 +2,7 @@ package syntax
 
 import (
 	"bytes"
+	"compress/lzw"
 	"testing"
 )
 
@@ -140,3 +141,112 @@ func TestStoreFullAndIncrementalRoundTrip(t *testing.T) {
 		t.Fatalf("final Title = %q, want Updated Rev 2", s.Text())
 	}
 }
+
+func TestLZWDecodeAndPredictors(t *testing.T) {
+	// Payload large & varied enough to cross 9->10->11->12 bit widths and table resets.
+	var payload bytes.Buffer
+	for i := 0; i < 800; i++ {
+		payload.WriteString("ISO 32000-2 LZWDecode test line ")
+		payload.WriteByte(byte('0' + (i % 10)))
+		payload.WriteByte(byte('A' + (i % 26)))
+		payload.WriteByte(byte('a' + ((i * 7) % 26)))
+		payload.WriteByte('\n')
+	}
+	want := payload.Bytes()
+
+	for _, ec := range []struct {
+		name        string
+		earlyChange bool
+		paramVal    int
+	}{
+		{"EarlyChange1_Default", true, -1},
+		{"EarlyChange1_Explicit", true, 1},
+		{"EarlyChange0", false, 0},
+	} {
+		t.Run(ec.name, func(t *testing.T) {
+			encoded := EncodeLZW(want, ec.earlyChange)
+			d := NewDict()
+			d.Set("Filter", Name("LZWDecode"))
+			if ec.paramVal >= 0 {
+				dp := NewDict()
+				dp.Set("EarlyChange", Int(ec.paramVal))
+				d.Set("DecodeParms", dp)
+			}
+			got, err := DecodeStream(NewStream(d, encoded), nil)
+			if err != nil {
+				t.Fatalf("DecodeStream(LZWDecode): %v", err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("LZWDecode mismatch: got %d bytes, want %d bytes", len(got), len(want))
+			}
+		})
+	}
+
+	// Cross-validate our LZWDecode against Go stdlib compress/lzw (TIFF MSB, EarlyChange=0).
+	t.Run("StdlibCompressLZW_MSB_EarlyChange0", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := lzw.NewWriter(&buf, lzw.MSB, 8)
+		if _, err := w.Write(want); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		d := NewDict()
+		d.Set("Filter", Name("LZWDecode"))
+		dp := NewDict()
+		dp.Set("EarlyChange", Int(0))
+		d.Set("DecodeParms", dp)
+		got, err := DecodeStream(NewStream(d, buf.Bytes()), nil)
+		if err != nil {
+			t.Fatalf("DecodeStream(stdlib LZW): %v", err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("stdlib LZWDecode mismatch: got %d bytes, want %d bytes", len(got), len(want))
+		}
+	})
+}
+
+func TestWriteCompressedObjStmXRef(t *testing.T) {
+	st := NewStore()
+	pages := NewDict()
+	pages.Set("Type", Name("Pages"))
+	pages.Set("Kids", NewArray())
+	pages.Set("Count", Int(0))
+	pagesRef := st.Alloc(pages)
+
+	info := NewDict()
+	info.Set("Title", EncodeTextString("Compressed XRef/ObjStm Test"))
+	infoRef := st.Alloc(info)
+
+	root := NewDict()
+	root.Set("Type", Name("Catalog"))
+	root.Set("Pages", pagesRef)
+	rootRef := st.Alloc(root)
+
+	st.Trailer.Set("Root", rootRef)
+	st.Trailer.Set("Info", infoRef)
+
+	var buf bytes.Buffer
+	if err := st.WriteCompressed(&buf, nil); err != nil {
+		t.Fatalf("WriteCompressed: %v", err)
+	}
+	raw := buf.Bytes()
+	if !bytes.Contains(raw, []byte("/Type /ObjStm")) || !bytes.Contains(raw, []byte("/Type /XRef")) {
+		t.Fatalf("expected /ObjStm and /XRef streams in compressed output")
+	}
+
+	parsed, err := Parse(raw)
+	if err != nil {
+		t.Fatalf("Parse compressed PDF: %v", err)
+	}
+	gotInfo, err := parsed.DictFieldAs[*Dict](parsed.Trailer, "Info")
+	if err != nil {
+		t.Fatalf("resolve Info from compressed ObjStm: %v", err)
+	}
+	title, ok := gotInfo.GetAs[String]("Title")
+	if !ok || title.Text() != "Compressed XRef/ObjStm Test" {
+		t.Fatalf("Title = %q, want Compressed XRef/ObjStm Test", title.Text())
+	}
+}
+

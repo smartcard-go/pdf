@@ -109,6 +109,19 @@ func applyFilter(name Name, data []byte, parms *Dict) ([]byte, error) {
 		}
 		return applyPredictor(out, parms)
 
+	case "LZWDecode", "LZW":
+		earlyChange := true
+		if parms != nil {
+			if ec, ok := parms.GetAs[Int]("EarlyChange"); ok {
+				earlyChange = ec != 0
+			}
+		}
+		out, err := decodeLZW(data, earlyChange)
+		if err != nil {
+			return nil, err
+		}
+		return applyPredictor(out, parms)
+
 	case "ASCIIHexDecode", "AHx":
 		return decodeASCIIHex(data)
 
@@ -319,4 +332,172 @@ func decodeRunLength(data []byte) ([]byte, error) {
 		}
 	}
 	return out.Bytes(), nil
+}
+
+// decodeLZW decodes PDF LZWDecode streams (ISO 32000-2 §7.4.4): MSB-first
+// variable 9..12-bit codes with clear=256, EOD=257, and configurable
+// EarlyChange (default true in PDF).
+func decodeLZW(data []byte, earlyChange bool) ([]byte, error) {
+	const (
+		clearCode = 256
+		eodCode   = 257
+		firstCode = 258
+		maxCode   = 4095
+	)
+
+	var (
+		bitBuf  uint32
+		bitCnt  uint
+		pos     int
+		width   uint = 9
+		table   [][]byte
+		prev    []byte
+		out     bytes.Buffer
+	)
+
+	reset := func() {
+		table = make([][]byte, firstCode, maxCode+1)
+		for i := 0; i < 256; i++ {
+			table[i] = []byte{byte(i)}
+		}
+		width = 9
+		prev = nil
+	}
+	reset()
+
+	readCode := func() (int, bool) {
+		for bitCnt < width {
+			if pos >= len(data) {
+				return 0, false
+			}
+			bitBuf = (bitBuf << 8) | uint32(data[pos])
+			pos++
+			bitCnt += 8
+		}
+		bitCnt -= width
+		mask := uint32((1 << width) - 1)
+		return int((bitBuf >> bitCnt) & mask), true
+	}
+
+	bumpWidth := func() {
+		threshold := 1 << width
+		if earlyChange {
+			threshold--
+		}
+		if len(table) >= threshold && width < 12 {
+			width++
+		}
+	}
+
+	for {
+		code, ok := readCode()
+		if !ok || code == eodCode {
+			break
+		}
+		if code == clearCode {
+			reset()
+			continue
+		}
+
+		var entry []byte
+		switch {
+		case code < len(table) && table[code] != nil:
+			entry = table[code]
+		case code == len(table) && prev != nil:
+			entry = make([]byte, len(prev)+1)
+			copy(entry, prev)
+			entry[len(prev)] = prev[0]
+		default:
+			return nil, fmt.Errorf("invalid LZW code %d (table size %d)", code, len(table))
+		}
+
+		out.Write(entry)
+		if out.Len() > maxDecodedStreamSize {
+			return nil, errors.New("LZWDecode exceeds 128 MiB safety limit")
+		}
+
+		if prev != nil && len(table) <= maxCode {
+			combined := make([]byte, len(prev)+1)
+			copy(combined, prev)
+			combined[len(prev)] = entry[0]
+			table = append(table, combined)
+			bumpWidth()
+		}
+		prev = entry
+	}
+	return out.Bytes(), nil
+}
+
+// EncodeLZW encodes data into PDF LZWDecode format (MSB-first, clear=256,
+// EOD=257) with optional EarlyChange (ISO 32000-2 §7.4.4).
+func EncodeLZW(data []byte, earlyChange bool) []byte {
+	const (
+		clearCode = 256
+		eodCode   = 257
+		firstCode = 258
+		maxCode   = 4095
+	)
+
+	var (
+		out     bytes.Buffer
+		bitBuf  uint32
+		bitCnt  uint
+		width   uint = 9
+		dict    map[string]int
+		next    int
+	)
+
+	writeCode := func(code int) {
+		bitBuf = (bitBuf << width) | uint32(code)
+		bitCnt += width
+		for bitCnt >= 8 {
+			bitCnt -= 8
+			out.WriteByte(byte(bitBuf >> bitCnt))
+		}
+	}
+
+	reset := func() {
+		dict = make(map[string]int, 512)
+		for i := 0; i < 256; i++ {
+			dict[string([]byte{byte(i)})] = i
+		}
+		next = firstCode
+		width = 9
+	}
+
+	writeCode(clearCode)
+	reset()
+
+	if len(data) > 0 {
+		prefix := string([]byte{data[0]})
+		for _, b := range data[1:] {
+			candidate := prefix + string([]byte{b})
+			if _, ok := dict[candidate]; ok {
+				prefix = candidate
+				continue
+			}
+			writeCode(dict[prefix])
+			if next <= maxCode {
+				dict[candidate] = next
+				next++
+				limit := 1 << width
+				if !earlyChange {
+					limit++
+				}
+				if next >= limit && width < 12 {
+					width++
+				}
+			} else {
+				writeCode(clearCode)
+				reset()
+			}
+			prefix = string([]byte{b})
+		}
+		writeCode(dict[prefix])
+	}
+	writeCode(eodCode)
+	if bitCnt > 0 {
+		out.WriteByte(byte(bitBuf << (8 - bitCnt)))
+	}
+	return out.Bytes()
 }

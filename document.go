@@ -260,6 +260,13 @@ func (d *Document) SaveIncremental(w io.Writer) error {
 	return d.store.WriteIncremental(w, d.handler)
 }
 
+// SaveCompressed writes a compact PDF 1.5+ / 2.0 file using compressed Object
+// Streams (/Type /ObjStm) and a Flate-compressed Cross-Reference Stream
+// (/Type /XRef with PNG Up predictor).
+func (d *Document) SaveCompressed(w io.Writer) error {
+	return d.store.WriteCompressed(w, d.handler)
+}
+
 // Decrypt writes a decrypted, unencrypted copy of d to w.
 func (d *Document) Decrypt(w io.Writer) error {
 	return d.store.WriteFull(w, nil)
@@ -301,8 +308,8 @@ func (d *Document) SavePublicKeyEncrypted(w io.Writer, recipients []pdfcrypto.Pu
 	return d.store.WriteFull(w, enc)
 }
 
-// Sign appends an ISO 32000-2 §12.8 (or PAdES B-B) detached CMS digital
-// signature via an incremental update and writes the signed PDF to w.
+// Sign appends an ISO 32000-2 §12.8 (or PAdES B-B / B-T / B-LT) detached CMS
+// digital signature via an incremental update and writes the signed PDF to w.
 func (d *Document) Sign(w io.Writer, opts sign.Options) error {
 	if opts.Encryptor == nil && d.handler != nil {
 		opts.Encryptor = d.handler
@@ -315,8 +322,35 @@ func (d *Document) Sign(w io.Writer, opts sign.Options) error {
 	return err
 }
 
+// AddTimestamp appends an ISO 32000-2 §12.8.3.3 Document Timestamp
+// (/Type /DocTimeStamp, /SubFilter /ETSI.RFC3161) via a byte-preserving
+// incremental update and writes the updated PDF to w.
+func (d *Document) AddTimestamp(w io.Writer, opts sign.TimestampOptions) error {
+	if opts.Encryptor == nil && d.handler != nil {
+		opts.Encryptor = d.handler
+	}
+	out, err := sign.Timestamp(d.store, d.pageRefs, opts)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(out)
+	return err
+}
+
+// AddDSS appends a PAdES-LT / LTV Document Security Store (/Root /DSS with
+// /Certs, /CRLs, /OCSPs, and /VRI) via a byte-preserving incremental update
+// and writes the updated PDF to w.
+func (d *Document) AddDSS(w io.Writer, data sign.DSSData) error {
+	out, err := sign.AddDSS(d.store, data, d.handler)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(out)
+	return err
+}
+
 // VerifySignatures inspects and cryptographically verifies every digital
-// signature field in d.
+// signature and document timestamp field in d.
 func (d *Document) VerifySignatures(opts sign.VerifyOptions) ([]sign.SignatureResult, error) {
 	return sign.VerifySignatures(d.store, opts)
 }
