@@ -5,7 +5,7 @@ project_name: pdf
 
 before:
   hooks:
-    - sh -c 'mkdir -p dist/completions && go run ./cmd/pdf completion bash > dist/completions/pdf.bash && go run ./cmd/pdf completion zsh > dist/completions/_pdf && go run ./cmd/pdf completion fish > dist/completions/pdf.fish'
+    - sh -c 'mkdir -p .completions && go run ./cmd/pdf completion bash > .completions/pdf.bash && go run ./cmd/pdf completion zsh > .completions/_pdf && go run ./cmd/pdf completion fish > .completions/pdf.fish'
 
 builds:
   - id: pdf
@@ -28,7 +28,7 @@ archives:
     files:
       - LICENSE
       - README.md
-      - src: dist/completions/*
+      - src: .completions/*
         dst: completions
         strip_parent: true
     name_template: >-
@@ -63,11 +63,11 @@ nfpms:
       - src: LICENSE
         dst: /usr/share/doc/pdf/LICENSE
         type: license
-      - src: dist/completions/pdf.bash
+      - src: .completions/pdf.bash
         dst: /usr/share/bash-completion/completions/pdf
-      - src: dist/completions/_pdf
+      - src: .completions/_pdf
         dst: /usr/share/zsh/vendor-completions/_pdf
-      - src: dist/completions/pdf.fish
+      - src: .completions/pdf.fish
         dst: /usr/share/fish/vendor_completions.d/pdf.fish
   - <<: *package
     id: rpm

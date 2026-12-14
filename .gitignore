@@ -1,3 +1,5 @@
 /pdf
 dist/
 coverage.out
+
+.completions/

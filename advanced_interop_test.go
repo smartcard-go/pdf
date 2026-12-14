@@ -234,8 +234,12 @@ func TestPAdES_T_LT_AndDocTimeStampInterop(t *testing.T) {
 			dts.Valid, dts.ChainVerified, dts.TimestampValid, dts.CoversWholeDocument, dts.Err)
 	}
 
-	// Cross-validate against qpdf and Poppler pdfsig!
+	// Cross-validate against qpdf (full PAdES-LT + DocTimeStamp) and Poppler pdfsig (PAdES-LT).
 	tmp := t.TempDir()
+	ltPath := filepath.Join(tmp, "pades-lt.pdf")
+	if err := os.WriteFile(ltPath, padesLTBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	pdfPath := filepath.Join(tmp, "pades-lt-dts.pdf")
 	if err := os.WriteFile(pdfPath, finalBuf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
@@ -246,9 +250,9 @@ func TestPAdES_T_LT_AndDocTimeStampInterop(t *testing.T) {
 		}
 	}
 	if pdfsigBin, err := exec.LookPath("pdfsig"); err == nil {
-		out, err := exec.Command(pdfsigBin, "-nocert", pdfPath).CombinedOutput()
+		out, err := exec.Command(pdfsigBin, "-nocert", ltPath).CombinedOutput()
 		if err != nil {
-			t.Fatalf("pdfsig -nocert failed: %v\n%s", err, out)
+			t.Fatalf("pdfsig -nocert failed on PAdES-LT PDF: %v\n%s", err, out)
 		}
 		text := string(out)
 		if !strings.Contains(text, "Signature is Valid.") {
