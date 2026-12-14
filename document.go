@@ -17,6 +17,7 @@ import (
 	"os"
 
 	pdfcrypto "github.com/smartcard-go/pdf/crypto"
+	"github.com/smartcard-go/pdf/security"
 	"github.com/smartcard-go/pdf/sign"
 	"github.com/smartcard-go/pdf/syntax"
 )
@@ -318,6 +319,20 @@ func (d *Document) Sign(w io.Writer, opts sign.Options) error {
 // signature field in d.
 func (d *Document) VerifySignatures(opts sign.VerifyOptions) ([]sign.SignatureResult, error) {
 	return sign.VerifySignatures(d.store, opts)
+}
+
+// Audit inspects the entire PDF object graph for embedded scripts (JavaScript),
+// automatic actions (/OpenAction, /AA), telemetry/tracking URIs, form
+// exfiltration, launchers, XFA, RichMedia, embedded files, and external streams.
+func (d *Document) Audit() ([]security.Finding, error) {
+	return security.Audit(d.store)
+}
+
+// Sanitize strips active content, embedded scripts, automatic actions,
+// telemetry/phone-home vectors, XFA, and external stream references from d in
+// place. Call Save or Decrypt afterward to serialize the sanitized PDF.
+func (d *Document) Sanitize(opts security.SanitizeOptions) (security.SanitizeReport, error) {
+	return security.Sanitize(d.store, opts)
 }
 
 func extractFileID(st *syntax.Store) []byte {

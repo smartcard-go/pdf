@@ -27,6 +27,10 @@ CMS / PAdES digital signatures via `crypto.Signer`.
   - Works with any `crypto.Signer` (RSA PKCS#1 v1.5 / RSASSA-PSS, ECDSA, Ed25519, `*piv.Signer`, `pkcs11/client.Signer`).
   - Byte-preserving incremental updates supporting multi-signature countersigning and DocMDP certification (`/P 1|2|3`).
   - Full verification of `/ByteRange` integrity, tamper detection, `CoversWholeDocument`, CMS `SignedData`, and X.509 trust chains.
+- **Active Content & Telemetry Protection (`security/`)**:
+  - `doc.Audit()` scans every live PDF object for `/JavaScript`, `/JS`, `/OpenAction`, `/AA`, `/Launch`, `/SubmitForm`, `/ImportData`, `/GoToR`/`/GoToE`, `/XFA`, `/RichMedia`, `/EmbeddedFiles`, `/URI` tracking beacons, and external `/F`/`/URL` stream specs.
+  - `doc.Sanitize(opts)` strips active scripts and telemetry vectors cleanly while preserving digital signature dictionaries (`/Type /Sig`).
+  - `sign.Options.RejectActiveContent` refuses to sign PDFs containing scripts, auto-actions, XFA, or tracking beacons.
 - **Cross-validated** in CI and unit tests against `qpdf` (structure, object streams, bidirectional AES-256/AES-128/RC4 encryption & decryption) and Poppler (`pdfsig`, `pdfinfo`, `pdftotext`).
 
 ## Quick Example (Go 1.27)
@@ -46,10 +50,11 @@ _ = count
 
 var signed bytes.Buffer
 err := doc.Sign(&signed, sign.Options{
-    Certificate: cert,
-    Signer:      signer, // any crypto.Signer (software, *piv.Signer, pkcs11)
-    PAdES:       true,
-    Reason:      "Approved",
+    Certificate:         cert,
+    Signer:              signer, // any crypto.Signer (software, *piv.Signer, pkcs11)
+    PAdES:               true,
+    RejectActiveContent: true,
+    Reason:              "Approved",
 })
 ```
 
@@ -58,9 +63,11 @@ err := doc.Sign(&signed, sign.Options{
 ```bash
 pdf info document.pdf
 pdf text document.pdf
+pdf audit untrusted.pdf
+pdf sanitize untrusted.pdf clean.pdf
 pdf encrypt in.pdf enc.pdf --user-password secret --algorithm aes256
 pdf decrypt enc.pdf plain.pdf --password secret
-pdf sign in.pdf signed.pdf --cert signer.pem --key signer.key --pades
+pdf sign in.pdf signed.pdf --cert signer.pem --key signer.key --pades --reject-active-content
 pdf verify signed.pdf --ca ca.pem
 pdf merge out.pdf a.pdf b.pdf
 pdf extract-pages in.pdf subset.pdf 1,3-5

@@ -16,8 +16,13 @@ import (
 	"time"
 
 	"github.com/smartcard-go/cms"
+	"github.com/smartcard-go/pdf/security"
 	"github.com/smartcard-go/pdf/syntax"
 )
+
+// ErrActiveContent is returned by Sign when Options.RejectActiveContent is true
+// and the PDF contains embedded scripts, auto-actions, XFA, or telemetry vectors.
+var ErrActiveContent = errors.New("pdf/sign: document contains active content or telemetry vectors")
 
 const (
 	// DefaultSignatureSpace is the default reserved DER byte size for /Contents (8 KiB).
@@ -69,6 +74,11 @@ type Options struct {
 	// SignatureSpace overrides DefaultSignatureSpace (in DER bytes).
 	SignatureSpace int
 
+	// RejectActiveContent refuses to sign if security.Audit finds scripts,
+	// automatic actions (/OpenAction, /AA), XFA, launchers, or telemetry vectors
+	// (mitigating "what-you-see-is-not-what-you-sign" attacks).
+	RejectActiveContent bool
+
 	// Encryptor is optional: pass the active syntax.Encryptor if signing an encrypted PDF.
 	Encryptor syntax.Encryptor
 }
@@ -87,6 +97,15 @@ func Sign(store *syntax.Store, pageRefs []syntax.IndirectRef, opts Options) ([]b
 	}
 	if opts.DocMDP < 0 || opts.DocMDP > 3 {
 		return nil, fmt.Errorf("pdf/sign: DocMDP must be 0..3, got %d", opts.DocMDP)
+	}
+	if opts.RejectActiveContent {
+		findings, err := security.Audit(store)
+		if err != nil {
+			return nil, fmt.Errorf("pdf/sign: audit before signing: %w", err)
+		}
+		if security.HasActiveContent(findings) {
+			return nil, fmt.Errorf("%w: %s (and %d total finding(s))", ErrActiveContent, findings[0].String(), len(findings))
+		}
 	}
 
 	// Ensure we have serialized base bytes for an incremental update.
