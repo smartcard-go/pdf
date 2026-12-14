@@ -1,0 +1,16 @@
+.PHONY: build test vet clean
+
+build:
+	CGO_ENABLED=0 go build -o pdf ./cmd/pdf
+
+test:
+	CGO_ENABLED=0 go test -v -count=1 ./...
+	CGO_ENABLED=1 go test -v -race -count=1 ./...
+
+vet:
+	GOOS=linux go vet ./...
+	GOOS=darwin go vet ./...
+	GOOS=windows go vet ./...
+
+clean:
+	rm -f pdf coverage.out

@@ -1,0 +1,87 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+version: 2
+
+project_name: pdf
+
+before:
+  hooks:
+    - sh -c 'mkdir -p dist/completions && go run ./cmd/pdf completion bash > dist/completions/pdf.bash && go run ./cmd/pdf completion zsh > dist/completions/_pdf && go run ./cmd/pdf completion fish > dist/completions/pdf.fish'
+
+builds:
+  - id: pdf
+    main: ./cmd/pdf
+    binary: pdf
+    ldflags:
+      - -s -w
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - windows
+      - darwin
+    goarch:
+      - arm64
+      - amd64
+
+archives:
+  - formats: [tar.gz]
+    files:
+      - LICENSE
+      - README.md
+      - src: dist/completions/*
+        dst: completions
+        strip_parent: true
+    name_template: >-
+      {{ .ProjectName }}_
+      {{- title .Os }}_
+      {{- if eq .Arch "amd64" }}x86_64
+      {{- else if eq .Arch "386" }}i386
+      {{- else }}{{ .Arch }}{{ end }}
+      {{- if .Arm }}v{{ .Arm }}{{ end }}
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+
+nfpms:
+  - &package
+    id: deb
+    ids: [pdf]
+    package_name: pdf
+    file_name_template: "{{ .PackageName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ if .Arm }}v{{ .Arm }}{{ end }}"
+    maintainer: Christopher Lillthors <2980023+christopherL91@users.noreply.github.com>
+    vendor: smartcard-go
+    homepage: https://github.com/smartcard-go/pdf
+    description: |-
+      Pure-Go ISO 32000-2 PDF CLI and SDK.
+
+      Inspect, edit, merge, extract, encrypt/decrypt (AES-256/AES-128 & Adobe.PubSec),
+      and digitally sign/verify (CMS & PAdES) PDF documents.
+    license: MIT
+    section: utils
+    formats: [deb]
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/pdf/LICENSE
+        type: license
+      - src: dist/completions/pdf.bash
+        dst: /usr/share/bash-completion/completions/pdf
+      - src: dist/completions/_pdf
+        dst: /usr/share/zsh/vendor-completions/_pdf
+      - src: dist/completions/pdf.fish
+        dst: /usr/share/fish/vendor_completions.d/pdf.fish
+  - <<: *package
+    id: rpm
+    formats: [rpm]
+
+changelog:
+  use: github-native
+
+release:
+  github:
+    owner: smartcard-go
+    name: pdf
+  footer: >-
+
+    ---
+
+    Released by [GoReleaser](https://github.com/goreleaser/goreleaser).

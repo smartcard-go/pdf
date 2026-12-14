@@ -1,0 +1,71 @@
+# pdf
+
+Pure-Go (`CGO_ENABLED=0`), ISO 32000-1 / ISO 32000-2 compliant PDF SDK and CLI
+built for **Go 1.27** (using generic methods) supporting viewing, creating,
+editing, incremental updates, password & public-key encryption/decryption, and
+CMS / PAdES digital signatures via `crypto.Signer`.
+
+## Features
+
+- **Full PDF syntax engine (`syntax/`)**: Lexer, parser, classic `xref` tables,
+  PDF 1.5+ cross-reference streams (`/Type /XRef`), compressed object streams
+  (`/Type /ObjStm`), `/Prev` revision chains, hybrid `/XRefStm`, stream filters
+  (`FlateDecode` with PNG/TIFF predictors, `ASCIIHexDecode`, `ASCII85Decode`,
+  `RunLengthDecode`), full canonical writer, and byte-preserving incremental
+  updates.
+- **Go 1.27 generic methods**: Type-safe object access directly on receivers —
+  `doc.CatalogFieldAs[*syntax.Dict]("Pages")`, `doc.ResolveAs[T](obj)`,
+  `doc.GetObjectAs[T](ref)`, `dict.GetAs[T](key)`, and `arr.AtAs[T](i)`.
+- **Encryption & Decryption (`crypto/`)**:
+  - ISO 32000-2 §7.6.4 Standard Password Security Handler:
+    - **AES-256 (V=5, R=6, PDF 2.0)** with Algorithm 2.B hardened hash & `/Perms` integrity verification
+    - **AES-256 (V=5, R=5)** read support
+    - **AES-128 (V=4, R=4)** & **RC4-40/128 (V=1/2/4, R=2/3/4)**
+  - ISO 32000-2 §7.6.5 Public-Key Security Handler (`Adobe.PubSec` / `adbe.pkcs7.s5`, AES-256) backed by `smartcard-go/cms` `EnvelopedData` (decrypt with any `crypto.Decrypter` or `cms.KeyAgreement`, including PIV smartcards).
+- **Digital Signatures (`sign/`)**:
+  - ISO 32000-2 §12.8 detached CMS (`adbe.pkcs7.detached`) and **PAdES B-B** (`ETSI.CAdES.detached` with RFC 5035 `ESSCertIDv2` `signing-certificate-v2`).
+  - Works with any `crypto.Signer` (RSA PKCS#1 v1.5 / RSASSA-PSS, ECDSA, Ed25519, `*piv.Signer`, `pkcs11/client.Signer`).
+  - Byte-preserving incremental updates supporting multi-signature countersigning and DocMDP certification (`/P 1|2|3`).
+  - Full verification of `/ByteRange` integrity, tamper detection, `CoversWholeDocument`, CMS `SignedData`, and X.509 trust chains.
+- **Cross-validated** in CI and unit tests against `qpdf` (structure, object streams, bidirectional AES-256/AES-128/RC4 encryption & decryption) and Poppler (`pdfsig`, `pdfinfo`, `pdftotext`).
+
+## Quick Example (Go 1.27)
+
+```go
+doc := pdf.New()
+defer doc.Close()
+
+_ = doc.SetMetadata(pdf.Metadata{Title: "Signed Contract", Author: "Alice"})
+p, _ := doc.AddPage(pdf.PageSizeA4[0], pdf.PageSizeA4[1])
+_ = p.DrawText(18, 72, 750, "Signed with hardware crypto.Signer")
+
+// Go 1.27 generic method on *pdf.Document and *syntax.Dict:
+pages, _ := doc.CatalogFieldAs[*syntax.Dict]("Pages")
+count, _ := pages.GetAs[syntax.Int]("Count")
+_ = count
+
+var signed bytes.Buffer
+err := doc.Sign(&signed, sign.Options{
+    Certificate: cert,
+    Signer:      signer, // any crypto.Signer (software, *piv.Signer, pkcs11)
+    PAdES:       true,
+    Reason:      "Approved",
+})
+```
+
+## CLI
+
+```bash
+pdf info document.pdf
+pdf text document.pdf
+pdf encrypt in.pdf enc.pdf --user-password secret --algorithm aes256
+pdf decrypt enc.pdf plain.pdf --password secret
+pdf sign in.pdf signed.pdf --cert signer.pem --key signer.key --pades
+pdf verify signed.pdf --ca ca.pem
+pdf merge out.pdf a.pdf b.pdf
+pdf extract-pages in.pdf subset.pdf 1,3-5
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
